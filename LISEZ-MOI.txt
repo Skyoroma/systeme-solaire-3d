@@ -1,0 +1,31 @@
+SYSTÈME SOLAIRE EN 3D
+
+METTRE EN LIGNE
+1. Décompresse le fichier .zip.
+2. Envoie tout le contenu du dossier « systeme-solaire » chez ton hébergeur, sans rien renommer ni déplacer.
+   - Hébergeur classique (OVH, Hostinger, o2switch...) : dépose les fichiers dans le dossier public (souvent « www » ou « public_html ») par FTP ou avec le gestionnaire de fichiers.
+   - Sans hébergeur : fais glisser le dossier « systeme-solaire » sur https://app.netlify.com/drop
+3. Ouvre l'adresse de ton site. La page d'accueil est index.html.
+Le site marche aussi dans un sous-dossier (exemple : monsite.fr/espace/). Il n'a besoin ni de PHP, ni de base de données, ni d'installation.
+
+TESTER SUR TON ORDINATEUR
+Un double-clic sur index.html ne suffit pas : les navigateurs bloquent les images 3D des fichiers ouverts ainsi.
+- Avec Visual Studio Code : installe l'extension « Live Server », ouvre le dossier, puis clique sur « Go Live ».
+- Avec Python : ouvre un terminal dans le dossier, tape   python -m http.server 8000   puis va sur http://localhost:8000
+- Avec Node.js : ouvre un terminal dans le dossier, tape   npx serve
+
+LES FICHIERS
+index.html      la page et sa mise en forme
+app.js          la 3D, la caméra, la frise, les fiches
+data.js         les textes et les données des planètes et des lunes (à modifier pour changer une fiche)
+shaders.js      le rendu des surfaces, du Soleil, des anneaux et du ciel
+etoiles.json    les étoiles
+iss.json        le modèle 3D de l'ISS
+tex/            les cartes des planètes (-l : légère, -h : 4K, -x : 8K, -n : relief)
+thumb/          les vignettes de la frise
+lib/            three.js 0.180 (licence MIT)
+polices/        Red Hat Display et Red Hat Text (licence OFL)
+
+DROITS
+Certaines cartes du projet Celestia sont sous licence CC BY-NC-SA : pas d'usage commercial (vente, publicité) sans les remplacer.
+Garde le lien « Sources et échelle » visible sur le site : il contient les crédits demandés par les licences.

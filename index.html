@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Système solaire en 3D</title>
+<meta name="description" content="Explore le système solaire en 3D : clique sur une planète ou sur la frise, du Soleil à Éris, pour voler jusqu'à elle et lire sa fiche.">
+<meta name="theme-color" content="#000000">
+<meta property="og:title" content="Système solaire en 3D">
+<meta property="og:description" content="Vole d'une planète à l'autre, du Soleil à Éris.">
+<meta property="og:type" content="website">
+<link rel="icon" type="image/webp" href="thumb/saturne.webp">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="polices/polices.css">
+<style>
+:root{color-scheme:dark;--bg:#000;--sat:0px;--ink:#f3f0ea;--mute:#b3afa7;--line:rgba(243,240,234,.16);--pan:rgba(12,12,14,.93);--c:#7fb4e6;--fr:112px;--pw:392px}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;overscroll-behavior:none}[hidden]{display:none!important}
+button,select,a{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Red Hat Text",system-ui,sans-serif;overflow:hidden}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;line-height:1.08;margin:0;font-weight:700}
+button,select{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--ink);outline-offset:2px;border-radius:6px}
+a{color:inherit}
+#vue{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none}
+#vue.prise{cursor:grabbing}#vue.vise{cursor:pointer}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="vue" tabindex="0" aria-label="Vue 3D du système solaire. Glisser pour tourner, molette ou pincement pour zoomer, flèches gauche et droite pour changer d'astre."></canvas>
+
+<style>
+#noms{position:fixed;inset:0;overflow:hidden;pointer-events:none}
+#noms button{position:absolute;left:0;top:0;pointer-events:auto;padding:6px 8px;margin:-17px 0 0 -13px;white-space:nowrap;font-size:14px;font-weight:500;line-height:22px;color:var(--ink);text-shadow:0 0 6px #000,0 0 2px #000;display:flex;align-items:center;gap:8px;will-change:transform}
+#noms button::before{content:"";width:10px;height:10px;border-radius:50%;border:1.5px solid var(--k);flex:none}
+#noms button.gros::before{opacity:0}
+#noms .gauche{flex-direction:row-reverse}
+#noms .lune{font-size:13px;color:var(--mute)}
+#noms button:hover{color:#fff}
+#noms [hidden]{display:none}
+#noms,#haut,#frise,#fermer{user-select:none;-webkit-user-select:none}
+</style>
+<div id="noms"></div>
+
+<style>
+#haut{position:fixed;left:0;right:0;top:0;padding:16px 20px;display:flex;align-items:flex-start;gap:20px;pointer-events:none}
+#haut>*{pointer-events:auto}
+#haut h1{font-size:21px;padding-top:11px;white-space:nowrap}
+.barre{display:flex;align-items:center;background:var(--pan);border-radius:12px;height:44px}
+.barre button{height:44px;min-width:44px;display:grid;place-items:center;border-radius:12px;padding:0 10px}
+.barre button:hover{background:rgba(255,255,255,.1)}
+.barre svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.barre button[aria-pressed=false]{color:#87837b}
+.barre select{height:44px;padding:0 8px;font-size:16px;border-radius:12px;background:transparent;max-width:130px}
+.barre select option{background:#141416}
+#date{padding:0 4px 0 14px;font-size:15px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#outils{margin-right:auto}
+@media(max-width:1260px){#haut h1{display:none}}
+@media(max-width:760px){#haut{padding:10px;gap:8px;flex-wrap:wrap}#date{font-size:14px;padding-left:12px}.barre button{padding:0 6px}}
+</style>
+<header id="haut">
+  <h1>Système solaire</h1>
+  <div class="barre" id="temps" role="group" aria-label="Temps">
+    <span id="date"></span>
+    <button id="pause" aria-label="Mettre en pause"></button>
+    <select id="vitesse" aria-label="Vitesse du temps">
+      <option value="1">Temps réel</option><option value="600" selected>10 min/s</option><option value="3600">1 heure/s</option><option value="86400">1 jour/s</option><option value="864000">10 jours/s</option><option value="5184000">2 mois/s</option>
+    </select>
+    <button id="maintenant" title="Revenir à maintenant" aria-label="Revenir à maintenant"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4.5h4.5M12 8v4.5l3 1.8"/></svg></button>
+  </div>
+  <div class="barre" id="outils" role="group" aria-label="Affichage">
+    <button id="ensemble" title="Vue d'ensemble" aria-label="Vue d'ensemble"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2" fill="currentColor"/><ellipse cx="12" cy="12" rx="6" ry="3"/><ellipse cx="12" cy="12" rx="10.5" ry="5.6"/></svg></button>
+    <button id="orbites" aria-pressed="true" title="Orbites" aria-label="Afficher les orbites"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="18" cy="6" r="2.4" fill="currentColor"/></svg></button>
+    <button id="etiquettes" aria-pressed="true" title="Noms" aria-label="Afficher les noms"><svg viewBox="0 0 24 24"><path d="M4 5h9l7 7-7 7H4zM8 10v4"/></svg></button>
+    <button id="echelle" aria-pressed="false" title="Échelle réelle des tailles et des distances" aria-label="Échelle réelle"><svg viewBox="0 0 24 24"><path d="M3 9h18v7H3zM7 9v3M11 9v4M15 9v3M19 9v4"/></svg></button>
+    <button id="plein" title="Plein écran" aria-label="Plein écran"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  </div>
+</header>
+
+<style>
+#fiche{position:fixed;right:16px;top:16px;bottom:calc(var(--fr) + var(--sat) + 16px);width:var(--pw);background:var(--pan);border-radius:18px;display:flex;flex-direction:column;overflow:hidden;transition:transform .45s cubic-bezier(.2,.8,.2,1),opacity .3s}
+#fiche.ferme{transform:translateX(calc(100% + 24px));opacity:0;visibility:hidden;transition:transform .45s,opacity .3s,visibility 0s .45s}
+#corps{overflow-y:auto;overscroll-behavior:contain;padding:22px 24px 26px;flex:1;scrollbar-width:thin;scrollbar-color:#55524c transparent}
+#fermer{position:absolute;right:10px;top:10px;width:44px;height:44px;display:grid;place-items:center;border-radius:12px;background:var(--pan)}
+#fermer:hover{background:#2a2a2d}#fermer svg{width:20px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round}
+#fiche .type{color:var(--c);font-size:14px;font-weight:500;padding-right:44px;margin:0}
+#fiche h2{font-size:44px;margin:2px 0 12px;letter-spacing:-.01em}
+#fiche p{margin:0}
+#fiche h3{font-size:18px;margin:26px 0 8px}
+#direct{display:grid;grid-template-columns:1fr 1fr;gap:14px 16px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+#direct b{display:block;font:700 21px/1.15 "Red Hat Display",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+#direct span{font-size:13px;color:var(--mute);line-height:1.35;display:block;margin-top:2px}
+dl{margin:20px 0 0}dl div{display:flex;justify-content:space-between;gap:16px;padding:7px 0;border-top:1px solid var(--line)}
+dt{color:var(--mute)}dd{margin:0;text-align:right;font-weight:500}
+#fiche ul{margin:0;padding:0;list-style:none;display:grid;gap:10px}
+#fiche li{padding-left:18px;position:relative}#fiche li::before{content:"";position:absolute;left:0;top:.55em;width:7px;height:7px;border-radius:50%;background:var(--c)}
+.puces{display:flex;flex-wrap:wrap;gap:8px}
+.puces button,#sol{min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--line);font-weight:500}
+.puces button:hover,#sol:hover{border-color:var(--c);background:rgba(255,255,255,.06)}
+#sol{margin-top:16px;border-color:var(--c)}
+.note{font-size:14px;color:var(--mute);margin-top:14px!important}
+#taille svg{display:block;width:100%;height:auto;margin-top:4px}
+#taille text{font:500 13px "Red Hat Text",system-ui,sans-serif;fill:var(--mute)}
+@media(max-width:1080px){#fiche{top:70px}}
+@media(max-width:900px){:root{--pw:340px}#fiche h2{font-size:38px}}
+/* Téléphone à l'horizontale : fiche étroite à droite */
+@media(max-height:560px) and (orientation:landscape){
+ :root{--pw:min(340px,42vw)}#fiche{top:62px;right:10px;bottom:calc(var(--fr) + 6px);z-index:3}#corps{padding:14px 16px 18px}#fiche h2{font-size:30px;margin-bottom:6px}#direct{grid-template-columns:1fr}
+}
+/* Téléphone à la verticale : fiche en bas, la planète garde presque la moitié de l'espace libre */
+@media (max-width:760px) and (orientation:portrait),(max-width:760px) and (min-height:561px){
+ #fiche{left:8px;right:8px;top:auto;bottom:calc(var(--fr) + var(--sat) + 4px);width:auto;height:max(170px,calc((100% - var(--fr) - var(--sat) - 106px)*.56));border-radius:18px}
+ #fiche.ferme{transform:translateY(110%)}#corps{padding:16px 18px 22px}#fiche h2{font-size:32px;margin-bottom:8px}
+}
+</style>
+<aside id="fiche" class="ferme" aria-live="polite"><div id="corps"></div><button id="fermer" aria-label="Fermer la fiche"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></aside>
+
+<style>
+#frise{position:fixed;left:0;right:0;bottom:0;height:var(--fr);background:linear-gradient(transparent,#000 38%)}
+#rail{position:absolute;inset:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:0 16px}
+#rail::-webkit-scrollbar{display:none}
+#liste{position:relative;display:flex;min-width:1010px;height:100%;margin:0;padding:0;list-style:none}
+#liste li{flex:1;display:flex}
+#liste button{flex:1;display:grid;grid-template-rows:1fr 20px 18px;justify-items:center;padding:0 0 12px;opacity:.78;transition:opacity .2s}
+#liste img{width:var(--t);height:var(--t);object-fit:contain;align-self:center;transition:transform .3s;position:relative;z-index:1}
+#liste img.large{height:50px;object-fit:cover}
+#liste button:hover,#liste [aria-current]{opacity:1}
+#liste button:hover img{transform:scale(1.12)}#liste [aria-current] img{transform:scale(1.18)}
+#liste b{font-size:14px;font-weight:500;line-height:20px}#liste [aria-current] b{font-weight:600;color:var(--k)}
+#liste span{font-size:13px;color:var(--mute);line-height:18px}
+#fil{position:absolute;left:0;right:0;top:35px;height:2px;background:rgba(243,240,234,.2)}
+#avance{position:absolute;left:0;top:0;height:2px;width:0;background:var(--c);transition:width 1.6s cubic-bezier(.5,0,.2,1)}
+#liste li{position:relative}
+@media(max-height:560px){:root{--fr:88px}#fil{top:24px}#liste img{zoom:.72}}
+#sats{position:absolute;bottom:100%;left:0;display:flex;padding:0 6px 13px;z-index:2}
+#sats[hidden]{display:none}
+#sats::before{content:"";position:absolute;left:40px;right:40px;bottom:6px;height:2px;border-radius:1px;background:var(--c)}
+#sats::after{content:"";position:absolute;left:calc(var(--x) - 1px);bottom:-18px;width:2px;height:25px;background:var(--c);pointer-events:none;z-index:-1}
+#sats button{position:relative;width:70px;display:grid;justify-items:center;gap:3px;padding:4px 0 8px;font-size:13px;line-height:18px;color:var(--ink);text-shadow:0 0 5px #000,0 0 2px #000;animation:sat .5s cubic-bezier(.2,.9,.3,1.2) backwards}
+#sats button::after{content:"";position:absolute;bottom:-7px;left:50%;width:2px;height:12px;margin-left:-1px;background:var(--c)}
+#sats img{width:34px;height:34px;object-fit:contain;transition:transform .2s}#sats #s-iss img{width:52px;margin-inline:-6px}
+#sats button:hover img,#sats [aria-current] img{transform:scale(1.15)}#sats [aria-current]{font-weight:600}
+@keyframes sat{from{opacity:0;transform:translateY(34px) scale(.3)}}
+</style>
+<nav id="frise" aria-label="Frise du Soleil aux confins du système solaire"><div id="sats" data-p="" hidden role="group" aria-label="Autour de cette planète"></div><div id="rail"><ol id="liste"><div id="fil" aria-hidden="true"><div id="avance"></div></div></ol></div></nav>
+
+<style>
+#bulle{position:fixed;left:20px;bottom:calc(var(--fr) + var(--sat) + 14px);max-width:min(400px,calc(100vw - 40px));font-size:14px;color:var(--mute);text-shadow:0 0 6px #000;pointer-events:none;transition:opacity .6s}
+#credit{position:fixed;left:20px;top:72px;font-size:13px;color:var(--mute);min-height:32px;text-decoration:underline;text-underline-offset:3px;text-shadow:0 0 6px #000}
+#credit:hover{color:var(--ink)}
+dialog{background:#101012;color:var(--ink);border:1px solid var(--line);border-radius:18px;max-width:620px;width:calc(100vw - 32px);max-height:80vh;padding:24px;overflow:auto}
+dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{font-size:26px}dialog p,dialog li{font-size:15px}dialog ul{padding-left:20px}
+dialog button{min-height:44px;padding:0 20px;border:1px solid var(--line);border-radius:22px;font-weight:500}
+#charge{position:fixed;inset:0;background:var(--bg);display:grid;place-content:center;justify-items:center;gap:18px;text-align:center;padding:24px;transition:opacity .9s;z-index:9}
+#charge.fini{opacity:0;pointer-events:none}
+#charge b{font:700 34px/1.1 "Red Hat Display",system-ui,sans-serif}
+#charge i{display:block;width:220px;height:2px;background:rgba(243,240,234,.2)}#charge i u{display:block;height:2px;width:0;background:var(--ink);transition:width .2s}
+#charge span{color:var(--mute);max-width:34em}
+@media(max-width:760px){#credit{top:auto;bottom:calc(100% - 146px);left:14px}#bulle{display:none}}
+@media(max-height:560px){#bulle{display:none}}
+@media(max-width:360px){#date{font-size:13px;padding-left:10px;flex:none}#vitesse{width:78px;padding:0 2px}}
+</style>
+<p id="bulle" style="margin-bottom:0">Glisse pour tourner, molette ou pincement pour zoomer. Clique sur un astre pour aller le voir. Touches Z Q S D pour te déplacer, flèches pour passer au suivant.</p>
+<button id="credit">Sources et échelle</button>
+<dialog id="sources" aria-labelledby="src-t">
+  <h2 id="src-t" tabindex="-1" autofocus style="outline:none">Sources et échelle</h2>
+  <p><strong>Ce qui est réel.</strong> Les positions des planètes, l'inclinaison des axes, la rotation et le sens d'éclairage sont calculés pour la date affichée. Les 3 248 étoiles du fond sont à leur vraie place, avec leur vraie couleur : on peut y retrouver Orion ou la Grande Ourse.</p>
+  <p><strong>Ce qui est adapté.</strong> Par défaut, tailles et distances sont compressées, sinon les planètes seraient invisibles. Le bouton en forme de règle passe à l'échelle réelle. La luminosité est ajustée pour chaque astre : à Pluton, le Soleil éclaire en réalité 1 500 fois moins que chez nous. Hauméa, Makémaké et Éris n'ont jamais été photographiées de près : leur surface est une simulation. L'ISS est très agrandie et sa position est simulée, sans suivi en direct. Les lueurs du fond sont calculées et placées là où se trouvent la Voie lactée et quelques nébuleuses, mais leur forme est inventée. Les zones floues ou unies de Pluton, Charon et Triton n'ont jamais été vues en détail.</p>
+  <p><strong>Gros plans.</strong> Mercure, la Terre, la Lune et Mars utilisent des cartes 8K, soit 8 192 pixels de tour. Celles de Vénus, Jupiter, Saturne et Neptune sont des images réelles agrandies en 8K par un réseau de neurones, qui en affine les détails. Le relief de Mars et de la Lune vient de mesures laser, un peu accentuées. De très près, le grain du sol et les volutes des nuages sont ajoutés par calcul.</p>
+  <p><strong>Images.</strong></p>
+  <ul>
+    <li>Cartes des planètes et lunes : <a href="https://github.com/CelestiaProject/CelestiaContent">projet Celestia</a> (Askaniy Anpilogov, Björn Jónsson, ItzImcool, AstroChara, Pedro Garcia et contributeurs), d'après NASA, JPL-Caltech, SSI, USGS, JHUAPL, SwRI, MSSS, ESA. Licences CC BY 3.0, CC BY-SA et CC BY-NC-SA 3.0 selon les cartes. Contraste et luminosité modifiés.</li>
+    <li>Soleil, nuages de Vénus, détails 8K de Mercure, de la Terre, de la Lune et de Mars : <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a>, CC BY 4.0.</li>
+    <li>Relief : LOLA (Lune, NASA/GSFC) et MOLA (Mars, NASA/GSFC/USGS), d'après la mise en forme de <a href="https://github.com/taavishthaman/moon-drive">moon-drive</a>. Affinage : <a href="https://github.com/xinntao/Real-ESRGAN">Real-ESRGAN</a>, licence BSD.</li>
+    <li>Station spatiale internationale : <a href="https://github.com/nasa/NASA-3D-Resources">NASA 3D Resources</a>, modèle IGOAL, libre de droits. Géométrie allégée.</li>
+    <li>Étoiles : <a href="https://github.com/astronexus/HYG-Database">HYG Database</a>, CC BY-SA 4.0.</li>
+    <li>Éléments orbitaux : JPL. Axes et rotations : Union astronomique internationale.</li>
+  </ul>
+  <form method="dialog"><button>Fermer</button></form>
+</dialog>
+<div id="charge" role="status"><b>Système solaire</b><i><u></u></i><span id="etat">Chargement des planètes</span></div>
+
+<script>
+// Ouvert par double-clic : les navigateurs bloquent alors les images 3D. On l'explique au lieu de rester bloqué.
+if(location.protocol==='file:')document.getElementById('etat').textContent="Ce site doit passer par un serveur web : mets le dossier en ligne, ou suis la partie « Tester sur ton ordinateur » du fichier LISEZ-MOI.txt.";
+</script>
+<script type="importmap">{"imports":{"three":"./lib/three.module.min.js","three/addons/":"./lib/addons/"}}</script>
+<script type="module">
+if(location.protocol!=='file:')import('./app.js').catch(e=>{console.error(e);document.getElementById('etat').textContent="La vue 3D n'a pas pu démarrer. Vérifie que l'accélération graphique (WebGL) est activée dans ton navigateur, puis recharge la page."});
+</script>
+</body>
+</html>
