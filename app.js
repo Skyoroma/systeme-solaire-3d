@@ -7,6 +7,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { ASTRES, LUNES } from './data.js';
 import * as S from './shaders.js';
+import { POIDS } from './poids.js';
 
 const $ = id => document.getElementById(id), V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const RAD = Math.PI / 180, UA_KM = 149597870.7, UA_RT = UA_KM / 6371, FOV = 42;
@@ -31,7 +32,7 @@ composer.addPass(sortie);
 let W = 1, H = 1, qualite = Math.max(1, Math.min(Math.max(devicePixelRatio || 1, 1.5), 2, Math.sqrt(7e6 / (innerWidth * innerHeight))));
 const pxU = { value: 1 }, hU = { value: 1 };
 function taille() {
-  W = innerWidth; H = innerHeight; renderer.setPixelRatio(qualite); renderer.setSize(W, H, false);
+  mes = null; W = innerWidth; H = innerHeight; renderer.setPixelRatio(qualite); renderer.setSize(W, H, false);
   composer.setPixelRatio(qualite); composer.setSize(W, H);
   camera.aspect = W / H; pxU.value = qualite; hU.value = H / (2 * Math.tan(FOV * RAD / 2)); placerSats(); marge(true);
 }
@@ -40,24 +41,74 @@ function taille() {
 const uni = (r, g, b, a = 255) => { const t = new THREE.DataTexture(new Uint8Array([r, g, b, a]), 1, 1); t.needsUpdate = true; return t; };
 const PLAT = uni(128, 128, 255), GRIS = uni(120, 120, 120), NOIR = uni(0, 0, 0), ANNEAU = uni(190, 180, 175, 255);
 const aniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
-async function image(url, srgb, mip = true) {
-  let t;
-  try { // décodage hors du fil principal : pas d'à-coup à l'arrivée d'une grande carte
-    const rep = await fetch(url); if (!rep.ok) throw Error(url);
-    const bm = await createImageBitmap(await rep.blob(), { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-    t = new THREE.Texture(bm); t.flipY = false; t.onUpdate = () => { bm.close?.(); t.onUpdate = null; };
-    t.userData.l = [bm.width, bm.height];
-  } catch { const im = new Image(); im.src = url; await im.decode(); t = new THREE.Texture(im); t.userData.l = [im.width, im.height]; }
-  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.wrapS = THREE.RepeatWrapping; t.anisotropy = mip ? aniso : 1; t.generateMipmaps = mip; t.minFilter = mip ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
-  t.needsUpdate = true; return t;
-}
 // Les cartes 8K demandent un ordinateur ; téléphones et tablettes gardent la 4K
 const GRAND = renderer.capabilities.maxTextureSize >= 8192 && !matchMedia('(pointer:coarse)').matches && (navigator.deviceMemory || 8) >= 4;
 const solU = { value: PLAT }, nuaU = { value: GRIS };
 const poser = (b, t) => { b.mat.uniforms.tMap.value = t; if (t?.userData.l && b.mat.uniforms.uTex) b.mat.uniforms.uTex.value.set(...t.userData.l); };
-let faits = 0, total = 0;
-const suivi = p => { total++; return p.catch(e => { console.warn(e); return null; }).then(r => { faits++; document.querySelector('#charge u').style.width = 100 * faits / total + '%'; $('etat').textContent = `Chargement des planètes, ${Math.round(100 * faits / total)} %`; return r; }); };
+const barre = (k, texte) => { document.querySelector('#charge u').style.width = Math.round(k * 1000) / 10 + '%'; $('etat').textContent = texte; };
+
+// 1. Téléchargement : tous les fichiers sont pris d'un coup au début et gardés en mémoire
+const fichiers = new Map(); let recu = 0, attendu = 1;
+async function prendre(url) {
+  for (let essai = 0; ; essai++) {
+    let n = 0;
+    try {
+      const rep = await fetch(url); if (!rep.ok) throw Error(rep.status + ' ' + url);
+      let blob; if (rep.body) { const lit = rep.body.getReader(), m = []; for (;;) { const { done, value } = await lit.read(); if (done) break; m.push(value); n += value.length; recu += value.length; } blob = new Blob(m); } else { blob = await rep.blob(); recu += blob.size; }
+      fichiers.set(url, blob); return;
+    } catch (e) { recu -= n; if (essai >= 3) { console.warn(e); recu += POIDS[url] || 0; return; } await new Promise(r => setTimeout(r, 700 * 2 ** essai)); }
+  }
+}
+async function toutTelecharger(liste) {
+  attendu = liste.reduce((t, u) => t + (POIDS[u] || 0), 0); const f = [...liste], mo = o => nf(o / 1e6);
+  const aff = setInterval(() => barre(.8 * Math.min(1, recu / attendu), `Téléchargement : ${mo(Math.min(recu, attendu))} Mo sur ${mo(attendu)}`), 120);
+  await Promise.all(Array.from({ length: 6 }, async () => { while (f.length) await prendre(f.shift()); })); clearInterval(aff);
+}
+
+// 2. Décodage dans des fils séparés, puis envoi à la carte graphique par petites tranches.
+// Pendant la navigation, une seule tranche part par image affichée : l'animation ne s'arrête jamais.
+// decouper s'exécute dans un fil séparé, ou dans la page si le navigateur refuse les fils
+async function decouper(d, dire, att) {
+  try {
+    const bm = await createImageBitmap(d.blob, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), w = bm.width, h = bm.height, p = Math.max(1, Math.floor(d.octets / (w * 4)));
+    dire({ id: d.id, w, h });
+    for (let y = 0; y < h; y += p) { const n = Math.min(p, h - y), s = await createImageBitmap(bm, 0, y, w, n), go = new Promise(r => { att[d.id] = r; }); dire({ id: d.id, y, s, fin: y + n >= h }, [s]); await go; }
+    bm.close(); delete att[d.id];
+  } catch (e) { dire({ id: d.id, err: String(e) }); }
+}
+let enService = false, tour_ = 0, num = 0; const envois = [], suivis = new Map(), surPlace = {};
+const pageSeule = { postMessage: d => { d.suite ? surPlace[d.id]?.() : decouper(d, m => suivis.get(d.id)?.(m, pageSeule), surPlace); } };
+let fils = await (async () => {
+  try {
+    const u = URL.createObjectURL(new Blob([`const att={};${decouper};onmessage=({data:d})=>{d.test?postMessage(1):d.suite?att[d.id]?.():decouper(d,(m,t)=>postMessage(m,t),att)}`], { type: 'text/javascript' }));
+    const l = Array.from({ length: GRAND ? 3 : 2 }, () => new Worker(u));
+    await Promise.all(l.map(w => new Promise((ok, non) => { w.onmessage = ok; w.onerror = non; setTimeout(non, 3000); w.postMessage({ test: 1 }); })));
+    for (const w of l) { w.onerror = null; w.onmessage = e => suivis.get(e.data.id)?.(e.data, w); } return l;
+  } catch { return [pageSeule]; }
+})();
+const envoyer = () => { envois.shift()?.(); };
+const regler_ = (t, srgb, wrapT) => { t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = wrapT === 'bord' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping; if (wrapT === true) t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.flipY = false; t.unpackAlignment = 4; return t; };
+function parTranches(blob, srgb, wrapT) {
+  return new Promise((ok, non) => {
+    const id = ++num, w = fils[tour_++ % fils.length], pos = new THREE.Vector2(); let t;
+    suivis.set(id, (m, w) => {
+      if (m.err) { suivis.delete(id); t?.dispose(); non(Error(m.err)); return; }
+      const faire = () => {
+        if (m.w) { t = regler_(new THREE.DataTexture(null, m.w, m.h), srgb, wrapT); t.source.dataReady = false; t.userData.l = [m.w, m.h]; t.needsUpdate = true; renderer.initTexture(t); return; }
+        const s = new THREE.Texture(m.s); s.flipY = false; t.generateMipmaps = m.fin; renderer.copyTextureToTexture(s, t, null, pos.set(0, m.y)); m.s.close(); w.postMessage({ id, suite: 1 });
+        if (m.fin) { suivis.delete(id); ok(t); }
+      };
+      enService ? envois.push(faire) : faire();
+    });
+    w.postMessage({ id, blob, octets: enService ? 4e6 : 16e6 });
+  });
+}
+async function image(url, srgb, wrapT) {
+  let blob = fichiers.get(url); if (!blob) { await prendre(url); blob = fichiers.get(url); if (!blob) throw Error('absent : ' + url); }
+  if (self.createImageBitmap) try { return await parTranches(blob, srgb, wrapT); } catch (e) { console.warn(e); }
+  const u = URL.createObjectURL(blob), im = new Image(); im.src = u; await im.decode(); URL.revokeObjectURL(u);
+  const t = regler_(new THREE.Texture(im), srgb, wrapT); t.flipY = true; t.userData.l = [im.width, im.height]; t.needsUpdate = true; renderer.initTexture(t); return t;
+}
 
 /* ---------- Repères ---------- */
 const EPS = 23.4392911 * RAD;
@@ -239,16 +290,13 @@ function faireRochers(tex) {
   scene.add(rochers);
 }
 
-/* ---------- Textures fines à l'approche ---------- */
-const fines = []; let pause_ = 0;
-let issDemandee = false;
+/* ---------- Cartes détaillées en mémoire graphique ---------- */
 // iss.json : le fichier .glb de la NASA, compressé en gzip puis codé en base64 par morceaux
 async function lireModele(url) {
-  const s = atob((await (await fetch(url)).json()).join('')), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  const s = atob(JSON.parse(await fichiers.get(url).text()).join('')), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
   return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 }
 async function chargerISS() {
-  if (issDemandee) return; issDemandee = true;
   try {
     // Images passées par <img> plutôt que par fetch, pour rester compatible avec la page hébergée
     const g = await new GLTFLoader().register(p => { p.textureLoader = new THREE.TextureLoader(p.options.manager); return { name: 'images' }; }).parseAsync(await lireModele('iss.json'), '');
@@ -257,46 +305,52 @@ async function chargerISS() {
     pivot.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(V3(0, 0, -1), V3(-1, 0, 0), V3(0, 1, 0)));
     g.scene.traverse(o => { if (o.isMesh) { const m = o.material; m.metalness = .22; m.roughness = Math.max(.5, m.roughness); m.side = THREE.DoubleSide; for (const t of [m.map, m.normalMap]) if (t) t.anisotropy = aniso; o.frustumCulled = false; } });
     par.iss.mesh.add(pivot);
-  } catch (e) { console.warn(e); issDemandee = false; }
+  } catch (e) { console.warn(e); }
 }
-async function finesPour(b) {
-  if (b.id === 'iss' || b.id === 'terre') chargerISS();
-  if (b.modele) return;
-  if (b.fin) { const i = fines.indexOf(b); if (i >= 0) { fines.splice(i, 1); fines.push(b); } if (b.fin === 2) tresFines(b); return; }
-  b.fin = 1; const nom = b.vueSol ? b.sol : b.id, actuel = () => (b.vueSol ? b.sol : b.id) === nom && b.fin; b.hd = [];
-  const mettre = async (k, promesse) => { const t = await promesse.catch(() => null); if (!t) return; if (!actuel()) { t.dispose(); return; } renderer.initTexture(t); pause_ = 40; const v = b.hd[k]; if (k) b.mat.uniforms[k === 1 ? 'tNor' : 'tFx'].value = t; else poser(b, t); b.hd[k] = t; v?.dispose(); };
-  await Promise.all([mettre(0, image(`tex/${nom}-h.webp`, true)), b.nor && mettre(1, image(`tex/${b.id}-n.jpg`, false)), b.terre && mettre(2, image('tex/terre-fx-h.jpg', false))]);
-  if (!actuel()) return; b.fin = 2; fines.push(b); while (fines.length > 6) alleger(fines.shift());
-  tresFines(b);
-}
+// h : 4K, n : relief, f : nuages et lumières de la Terre, x et fx : 8K, s : sol caché de Vénus et Titan
 const HUITK = new Set(['mercure', 'venus', 'terre', 'lune', 'mars', 'jupiter', 'saturne', 'neptune']);
-// 8K : seulement pour l'astre regardé de près, et deux au plus à la fois en mémoire
-async function tresFines(b) {
-  if (!GRAND || !HUITK.has(b.id) || b.vueSol || b.fin !== 2 || b !== choisi) return; b.fin = 3;
-  for (const o of fines) if (o !== b && o.fin === 3 && fines.filter(q => q.fin === 3).length > 2) { fines.splice(fines.indexOf(o), 1); alleger(o); break; }
-  const ici = () => b.fin === 3 && !b.vueSol, mettre = async (k, url, s) => { const t = await image(url, s).catch(() => null); if (!t) return; if (!ici()) { t.dispose(); return; } while (vol) await new Promise(r => setTimeout(r, 120)); if (!ici()) { t.dispose(); return; } renderer.initTexture(t); pause_ = 60; const v = b.hd[k]; if (k) b.mat.uniforms.tFx.value = t; else poser(b, t); b.hd[k] = t; v?.dispose(); };
-  await mettre(0, `tex/${b.id}-x.webp`, true); if (b.terre) await mettre(2, 'tex/terre-fx-x.jpg', false);
+const URL_ = { h: b => [`tex/${b.id}-h.webp`, true], n: b => [`tex/${b.id}-n.jpg`, false], f: () => ['tex/terre-fx-h.jpg', false], x: b => [`tex/${b.id}-x.webp`, true], fx: () => ['tex/terre-fx-x.jpg', false], s: b => [`tex/${b.sol}-h.webp`, true] };
+const recents = [];
+function appliquer(b) {
+  const T = b.cartes, u = b.mat.uniforms; poser(b, b.vueSol ? T.s || b.basSol : T.x || T.h || b.bas || GRIS);
+  if (b.nor) u.tNor.value = T.n || PLAT; if (b.terre) u.tFx.value = T.fx || T.f || b.basFx || NOIR;
 }
-function alleger(o) { poser(o, o.vueSol ? o.basSol : o.bas); if (o.nor) o.mat.uniforms.tNor.value = PLAT; if (o.terre) o.mat.uniforms.tFx.value = o.basFx; o.hd?.forEach(t => t?.dispose()); o.hd = null; o.fin = 0; }
-async function basculerSol(b) {
-  b.vueSol = !b.vueSol; if (b.vueSol && !b.basSol) b.basSol = await image(`tex/${b.sol}-l.webp`, true);
-  const i = fines.indexOf(b); if (i >= 0) fines.splice(i, 1); alleger(b);
-  const u = b.mat.uniforms; u.uAtK.value = b.vueSol ? b.atm.k * .25 : b.atm.k; u.uGaz.value = b.vueSol ? 0 : 1; u.uDet.value = b.vueSol ? 1 : b.det ?? .5; u.uGaz.value = b.vueSol ? 0 : 1; if (b.vueSol) u.uTeinte.value.setScalar(1.7); else u.uTeinte.value.copy(vec(b.teinte)); finesPour(b); ficher(b);
+function demander(b, k) {
+  b.cartes ||= {}; b.enCours ||= {}; b.veut ||= new Set(); b.veut.add(k); if (b.cartes[k]) return; if (b.enCours[k]) return b.enCours[k];
+  return b.enCours[k] = image(...URL_[k](b)).then(t => { if (!b.veut.has(k)) { t.dispose(); return; } b.cartes[k] = t; appliquer(b); }, e => console.warn(e)).finally(() => { delete b.enCours[k]; });
+}
+function liberer(b, ...ks) { let v = false; for (const k of ks) { b.veut?.delete(k); if (b.cartes?.[k]) { const t = b.cartes[k]; delete b.cartes[k]; appliquer(b); t.dispose(); v = true; } } return v; }
+// Sur ordinateur, les cartes 4K de toutes les planètes restent prêtes ; ailleurs, seulement celles des derniers astres vus
+const permanent = b => GRAND && !b.parent;
+function finesPour(b) {
+  if (b.modele) return finesPour(b.parent); b.fin = 1; const i = recents.indexOf(b); if (i >= 0) recents.splice(i, 1); recents.push(b);
+  const p = [demander(b, 'h')]; if (b.nor) p.push(demander(b, 'n')); if (b.terre) p.push(demander(b, 'f')); if (b.vueSol) p.push(demander(b, 's'));
+  if (GRAND && HUITK.has(b.id) && (b === choisi || choisi?.modele && b === choisi.parent)) { p.push(demander(b, 'x')); if (b.terre) p.push(demander(b, 'fx')); }
+  const gros = recents.filter(o => o.veut?.has('x')); while (gros.length > 2) liberer(gros.shift(), 'x', 'fx');
+  const autres = recents.filter(o => !permanent(o)); while (autres.length > (GRAND ? 6 : 4)) { const o = autres.shift(); recents.splice(recents.indexOf(o), 1); liberer(o, 'x', 'fx', 'h', 'n', 'f', 's'); o.fin = 0; }
+  return Promise.all(p);
+}
+// Les lunes d'une planète se préparent pendant le vol vers elle
+function preparer(b) { const p = b.parent || b; const l = GRAND ? p.lunes.filter(m => !m.modele && m !== b).map(finesPour) : []; return Promise.all([...l, finesPour(b)]); }
+function basculerSol(b) {
+  b.vueSol = !b.vueSol; b.cartes ||= {}; if (b.vueSol) demander(b, 's'); else liberer(b, 's'); appliquer(b);
+  const u = b.mat.uniforms; u.uAtK.value = b.vueSol ? b.atm.k * .25 : b.atm.k; u.uGaz.value = b.vueSol ? 0 : 1; u.uDet.value = b.vueSol ? 1 : b.det ?? .5; if (b.vueSol) u.uTeinte.value.setScalar(1.7); else u.uTeinte.value.copy(vec(b.teinte)); ficher(b);
 }
 
 /* ---------- Caméra et vols ---------- */
 const ctl = new OrbitControls(camera, canvas);
 ctl.enableDamping = true; ctl.dampingFactor = .07; ctl.rotateSpeed = .55; ctl.zoomSpeed = .9; ctl.minPolarAngle = .02; ctl.maxPolarAngle = Math.PI - .02;
 let suivi_ = null, vol = null, choisi = null; const dernier = V3();
-const fiche = $('fiche'), court = () => H <= 560 && W > H, etroit = () => W <= 760 && !court(), hautH = () => etroit() || court() ? $('haut').offsetHeight : 0, ouverte = () => !fiche.classList.contains('ferme');
+let mes = null; const M = () => mes ||= { fr: $('frise').offsetHeight, haut: $('haut').offsetHeight, fw: fiche.offsetWidth, fh: fiche.offsetHeight };
+const fiche = $('fiche'), court = () => H <= 560 && W > H, etroit = () => W <= 760 && !court(), hautH = () => etroit() || court() ? M().haut : 0, ouverte = () => !fiche.classList.contains('ferme');
 let ox = 0, oy = 0, satH = 0;
 function marge(net) {
-  const fr = basH(), x = ouverte() && !etroit() ? (fiche.offsetWidth + 16) / 2 : 0, y = (fr - hautH()) / 2 + (ouverte() && etroit() ? fiche.offsetHeight / 2 : 0);
+  const fr = basH(), x = ouverte() && !etroit() ? (M().fw + 16) / 2 : 0, y = (fr - hautH()) / 2 + (ouverte() && etroit() ? M().fh / 2 : 0);
   const k = net ? 1 : .09; ox += (x - ox) * k; oy += (y - oy) * k; camera.setViewOffset(W, H, ox, oy, W, H);
 }
 const versSoleil = b => b === sol ? V3(.25, 0, 1).normalize() : b.pos.clone().negate().normalize();
-const basH = () => $('frise').offsetHeight + satH;
-const cadreLibre = () => ({ lw: W - (!etroit() && ouverte() ? fiche.offsetWidth + 16 : 0), lh: H - basH() - (hautH() || 20) - (etroit() && ouverte() ? fiche.offsetHeight : 0) });
+const basH = () => M().fr + satH;
+const cadreLibre = () => ({ lw: W - (!etroit() && ouverte() ? M().fw + 16 : 0), lh: H - basH() - (hautH() || 20) - (etroit() && ouverte() ? M().fh : 0) });
 // Choisit l'angle d'arrivée : bien éclairé, région célèbre visible, anneaux ouverts, lunes dans le champ.
 function angleArrivee(b) {
   if (b === sol) return V3(.25, .2, 1).normalize();
@@ -370,7 +424,7 @@ function satellites(p) {
     l.forEach((m, i) => { const b = document.createElement('button'), im = new Image(), n = document.createElement('span'); im.src = `thumb/${m.id}.webp`; im.alt = ''; n.textContent = m.nom; b.id = 's-' + m.id; b.style.animationDelay = i * 70 + 'ms'; b.style.setProperty('--k', m.c); b.append(im, n); b.onclick = () => choisir(m); s.append(b); });
   }
   for (const b of s.children) b.id === 's-' + choisi?.id ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current');
-  satH = l.length ? s.offsetHeight : 0; document.documentElement.style.setProperty('--sat', satH + 'px'); placerSats();
+  satH = l.length ? s.offsetHeight : 0; document.documentElement.style.setProperty('--sat', satH + 'px'); mes = null; placerSats();
 }
 function placerSats() {
   const p = systeme(), s = $('sats'); if (!p || s.hidden) return; const li = p.bouton.parentElement, c = li.getBoundingClientRect(), x = c.left + c.width / 2, w = s.offsetWidth, droite = court() && ouverte() ? fiche.offsetWidth + 16 : 0, g = clamp(x - w / 2, 8, Math.max(8, innerWidth - droite - w - 8));
@@ -421,12 +475,12 @@ function redimensionner() {
   if (k0 && Math.abs(k1 / k0 - 1) > .06) { if (vol) voler(suivi_); else camera.position.sub(ctl.target).multiplyScalar(k1 / k0).add(ctl.target); }
 }
 function choisir(b, opt = {}) {
-  choisi = b; ficher(b); if (!opt.discret) fiche.classList.remove('ferme'); marquer(); voler(b, opt); cadreRef = distArrivee(b); finesPour(b);
+  choisi = b; ficher(b); if (!opt.discret) fiche.classList.remove('ferme'); mes = null; marquer(); voler(b, opt); cadreRef = distArrivee(b); preparer(b);
   if (!opt.boot) { $('bulle').style.opacity = 0; if (location.hash !== '#' + b.id) location.hash = b.id; }
 }
-function fermer() { fiche.classList.add('ferme'); marquer(); cadreRef = suivi_ ? distArrivee(suivi_) : 0; }
+function fermer() { fiche.classList.add('ferme'); mes = null; marquer(); cadreRef = suivi_ ? distArrivee(suivi_) : 0; }
 $('fermer').onclick = () => { fermer(); canvas.focus(); };
-addEventListener('hashchange', () => { const b = par[location.hash.slice(1)]; if (b && b !== choisi) choisir(b); });
+addEventListener('hashchange', () => { if (!enService) return; const b = par[location.hash.slice(1)]; if (b && b !== choisi) choisir(b); });
 const voisin = d => { const p = choisi && (choisi.parent || choisi), i = p ? ASTRES.indexOf(p) : -1; choisir(ASTRES[clamp(i + d, 0, ASTRES.length - 1)]); };
 
 /* ---------- Noms ---------- */
@@ -442,7 +496,7 @@ function etiqueter() {
     if (v && b.parent) v = b.parent === sys && b.dc < distLune(b.parent.lunes.at(-1)) * 3.5 + b.parent.r * 8 && b.px < 60;
     if (v && !b.parent && b.px > (b === sol ? 46 : 60)) v = false;
     if (v && b.parent && !orb && b.px < .3) v = false;
-    if (v) { tmp.copy(b.pos).project(camera); b.sx = (tmp.x + 1) / 2 * W; b.sy = (1 - tmp.y) / 2 * H; v = b.sx > -20 && b.sx < W - 80 - (ouverte() && !etroit() ? fiche.offsetWidth + 10 : 0) && b.sy > 60 && b.sy < H - basH() - 8; }
+    if (v) { tmp.copy(b.pos).project(camera); b.sx = (tmp.x + 1) / 2 * W; b.sy = (1 - tmp.y) / 2 * H; v = b.sx > -20 && b.sx < W - 80 - (ouverte() && !etroit() ? M().fw + 10 : 0) && b.sy > 60 && b.sy < H - basH() - 8; }
     if (v) for (const o of [sys, choisi]) if (o && o !== b && o.dc < b.dc) { const d = Math.hypot(b.sx - o.ssx, b.sy - o.ssy); if (d < o.px * .97) v = false; }
     if (v) { const L = b.nom.length * 8 + 26 + Math.max(0, b.px - 5), libreR = r => !pris.some(q => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1]); let r = [b.sx - 8, b.sy - 11, b.sx + L, b.sy + 11]; b.gauche = false; if (!libreR(r)) { r = [b.sx - L, b.sy - 11, b.sx + 8, b.sy + 11]; b.gauche = true; } if (libreR(r)) pris.push(r); else v = false; }
     if (e.hidden === v) e.hidden = !v;
@@ -466,7 +520,7 @@ canvas.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' && !
 canvas.addEventListener('wheel', () => { $('bulle').style.opacity = 0; }, { passive: true });
 const touches = new Set(), bouge = { KeyW: [0, 0, 1], KeyS: [0, 0, -1], KeyA: [-1, 0, 0], KeyD: [1, 0, 0], KeyR: [0, 1, 0], KeyF: [0, -1, 0] };
 addEventListener('keydown', e => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches('select,input') || $('sources').open) return;
+  if (!enService || e.ctrlKey || e.metaKey || e.altKey || e.target.matches('select,input') || $('sources').open) return;
   if (bouge[e.code]) { touches.add(e.code); return; }
   if (e.key === 'ArrowRight') voisin(1); else if (e.key === 'ArrowLeft') voisin(-1); else if (e.key === 'Escape') fermer(); else if (e.key === ' ' && !e.target.closest('button')) { e.preventDefault(); $('pause').click(); }
 });
@@ -525,30 +579,63 @@ function image_(dt) {
     u.uP.value.copy(b.pos).applyMatrix4(camera.matrixWorldInverse); u.uR.value = b.r;
   }
   ecranSys(); etiqueter();
-  if (tour++ % 20 === 0) { $('date').textContent = fd.format(tms); direct(); for (const b of corps) if (b.devant && b.px > 70 && !b.fin) { finesPour(b); break; } }
+  if (tour++ % 20 === 0) { $('date').textContent = fd.format(tms); direct(); for (const b of corps) if (enService && b.devant && b.px > 70 && !b.fin && !b.modele && (!b.parent || b.parent === sys)) { finesPour(b); break; } }
 }
 function boucle(t) {
   requestAnimationFrame(boucle); const dt = Math.min(.1, (t - avant) / 1000 || .016); avant = t;
-  if (pause_ > 0) { pause_--; lent = Math.min(lent, .02); }
+  envoyer();
+  if (envois.length || suivis.size) lent = Math.min(lent, .02);
   else if (tour > 90 && !vol && !document.hidden) { lent = lent * .95 + dt * .05; if (lent > .034 && qualite > 1) { qualite = Math.max(1, qualite * .85); taille(); lent = .016; } }
   image_(dt); composer.render();
 }
 
 /* ---------- Démarrage ---------- */
+const vignettes = {}; // gardées en mémoire : les lunes de la frise s'affichent sans délai
+// Attend que l'image tienne le rythme de l'écran, en baissant un peu la définition si besoin, avant de montrer quoi que ce soit
+async function stabiliser() {
+  // durée médiane d'une image, pour ignorer un à-coup isolé
+  const mesurer = n => new Promise(ok => { const l = []; let k = 0, t0 = 0; const f = t => { image_(0); composer.render(); if (k > 4) l.push(t - t0); t0 = t; if (k++ === n + 4) ok(l.sort((a, b) => a - b)[n >> 1] / 1000); else requestAnimationFrame(f); }; requestAnimationFrame(f); });
+  for (let k = 0; k < 7; k++) {
+    const m = await mesurer(20); if (m < .0195) break;
+    if (qualite > 1) qualite = m > .05 ? 1 : Math.max(1, qualite * .82);
+    else if (cible_() > 2) { for (const c of [composer.renderTarget1, composer.renderTarget2]) { c.samples = 2; c.dispose(); } }
+    else if (m > .03 && qualite > .8) qualite = .8; else break;
+    taille();
+  }
+}
+const cible_ = () => composer.renderTarget1.samples;
 (async () => {
-  const L = corps.filter(b => !b.modele).map(b => suivi(image(`tex/${b.id}-l.webp`, true)).then(t => { if (t) { b.bas = t; poser(b, t); } }));
-  L.push(suivi(image('tex/terre-fx-l.jpg', false)).then(t => { par.terre.basFx = t || NOIR; par.terre.mat.uniforms.tFx.value = par.terre.basFx; }));
-  for (const b of corps) if (b.ring) L.push(b.ring.uni ? (b.mat.uniforms.tRing.value = ANNEAU, 0) : suivi(image(`tex/${b.id}-ring.png`, false)).then(t => { if (t) { t.wrapS = THREE.ClampToEdgeWrapping; b.mat.uniforms.tRing.value = t; } }));
-  L.push(suivi(image('tex/detail-sol.jpg', false)).then(t => { if (t) { t.wrapT = THREE.RepeatWrapping; solU.value = t; } }), suivi(image('tex/detail-nuage.jpg', false)).then(t => { if (t) { t.wrapT = THREE.RepeatWrapping; nuaU.value = t; } }));
-  L.push(suivi(fetch('etoiles.json').then(r => r.json())).then(j => j && faireEtoiles(j)));
-  taille(); addEventListener('resize', redimensionner); faireLueurs(); await Promise.all(L); faireRochers(par.phobos.bas || GRIS);
+  const cartes = corps.filter(b => !b.modele), b0 = par[location.hash.slice(1)] || par.terre;
+  const l = cartes.map(b => `tex/${b.id}-l.webp`), sols = corps.filter(b => b.sol);
+  const liste = ['etoiles.json', 'iss.json', 'tex/detail-sol.jpg', 'tex/detail-nuage.jpg', 'tex/terre-fx-l.jpg', 'tex/terre-fx-h.jpg', ...l, ...corps.filter(b => b.ring && !b.ring.uni).map(b => `tex/${b.id}-ring.png`),
+    ...sols.flatMap(b => [`tex/${b.sol}-l.webp`, `tex/${b.sol}-h.webp`]), ...cartes.map(b => `tex/${b.id}-h.webp`), ...cartes.filter(b => b.nor).map(b => `tex/${b.id}-n.jpg`), ...(GRAND ? [...HUITK].map(i => `tex/${i}-x.webp`).concat('tex/terre-fx-x.jpg') : [])];
+  taille(); addEventListener('resize', redimensionner);
+  await Promise.all([toutTelecharger(liste), document.fonts?.ready, ...corps.map(b => { const im = vignettes[b.id] = new Image(); im.src = `thumb/${b.id}.webp`; return im.decode().catch(() => { }); })]); mes = null;
+
+  // Préparation : tout ce qui sera montré passe une première fois dans la carte graphique, derrière cet écran
+  let faits = 0, total = 0; const pas = p => { total++; return Promise.resolve(p).catch(e => console.warn(e)).then(() => { faits++; barre(.8 + .18 * faits / total, `Préparation des planètes : ${faits} sur ${total}`); }); };
+  const P = cartes.map(b => pas(image(`tex/${b.id}-l.webp`, true).then(t => { b.bas = t; b.cartes ||= {}; appliquer(b); })));
+  P.push(pas(image('tex/terre-fx-l.jpg', false).then(t => { par.terre.basFx = t; par.terre.T ||= {}; appliquer(par.terre); })));
+  for (const b of corps) if (b.ring) if (b.ring.uni) b.mat.uniforms.tRing.value = ANNEAU; else P.push(pas(image(`tex/${b.id}-ring.png`, false, 'bord').then(t => { b.mat.uniforms.tRing.value = t; })));
+  for (const b of sols) P.push(pas(image(`tex/${b.sol}-l.webp`, true).then(t => { b.basSol = t; })));
+  P.push(pas(image('tex/detail-sol.jpg', false, true).then(t => { solU.value = t; })), pas(image('tex/detail-nuage.jpg', false, true).then(t => { nuaU.value = t; })));
+  if (fichiers.has('etoiles.json')) faireEtoiles(JSON.parse(await fichiers.get('etoiles.json').text())); faireLueurs();
+  await Promise.all(P); faireRochers(par.phobos.bas || GRIS);
+  choisi = b0; const Q = [pas(chargerISS())]; if (GRAND) for (const b of ASTRES) if (b !== b0) Q.push(pas(finesPour(b))); Q.push(pas(preparer(b0))); await Promise.all(Q); choisi = null;
+
   positions(); { let m = -2; for (let k = 0; k < 72; k++) { phaseIss = k * 5 * RAD; positions(); const c = tmp.copy(par.iss.pos).sub(par.terre.pos).normalize().dot(versSoleil(par.terre)); if (c > m) { m = c; par.iss.best = phaseIss; } } phaseIss = par.iss.best - .7; positions(); }
-  tracer();
-  const b0 = par[location.hash.slice(1)] || par.terre; if (etroit()) fiche.classList.add('ferme');
+  tracer(); barre(.985, 'Derniers réglages');
+  if (etroit()) fiche.classList.add('ferme');
   camera.position.set(-90, 60, 160); ctl.target.set(0, 0, 0); choisir(b0, { net: true, boot: true, discret: etroit() }); marge(true);
   vol.w1 = distArrivee(b0); image_(0);
+  // Un dessin complet de tous les objets : effets compilés et géométries envoyées avant l'ouverture
+  try { await renderer.compileAsync(scene, camera); } catch { }
+  const etats = []; scene.traverse(o => { etats.push([o, o.visible, o.frustumCulled]); o.visible = true; o.frustumCulled = false; }); const g0 = par.mercure.mesh.geometry; par.mercure.mesh.geometry = sphereFine; composer.render(); par.mercure.mesh.geometry = g0; for (const [o, v, f] of etats) { o.visible = v; o.frustumCulled = f; }
+  image_(0); composer.render(); await stabiliser();
+  barre(1, 'Prêt');
   // Arrivée : la caméra termine son approche pendant que l'écran s'ouvre
-  if (!calme) { camera.position.sub(b0.pos).multiplyScalar(2.6).applyAxisAngle(HAUT, .5).add(b0.pos); ctl.target.copy(b0.pos); voler(b0); vol.T = 3.4; }
-  $('charge').classList.add('fini'); setTimeout(() => $('charge').remove(), 1200);
+  if (!calme) { camera.position.sub(b0.pos).multiplyScalar(2.6).applyAxisAngle(HAUT, .5).add(b0.pos); ctl.target.copy(b0.pos); voler(b0); vol.T = 3.4; image_(0); composer.render(); }
+  enService = true; tour = 1; avant = performance.now();
   requestAnimationFrame(boucle);
+  $('charge').classList.add('fini'); setTimeout(() => $('charge').remove(), 1200);
 })();
